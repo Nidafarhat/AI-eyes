@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AI Eyes</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#0e1a2b; --panel:#17283f; --text:#f5f1e6; --accent:#ffc928; --muted:#9fb0c7; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:18px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  main { max-width:640px; margin:0 auto; padding:20px 16px 48px; }
+  h1 { font-size:2rem; margin:0 0 4px; }
+  p.sub { margin:0 0 20px; color:var(--muted); }
+  .box { background:var(--panel); border-radius:12px; padding:14px; margin-bottom:16px; }
+  label { display:block; font-weight:600; margin-bottom:6px; }
+  input { width:100%; padding:12px; font-size:1rem; border-radius:8px; border:2px solid #3b5273; background:#0e1a2b; color:var(--text); margin-bottom:10px; }
+  video { width:100%; border-radius:12px; background:#000; aspect-ratio:4/3; object-fit:cover; }
+  button { font:inherit; font-weight:700; cursor:pointer; border:0; border-radius:12px; padding:18px; width:100%; margin-top:10px; }
+  .main-btn { background:var(--accent); color:#1a1400; font-size:1.3rem; }
+  .alt-btn { background:#2a4166; color:var(--text); }
+  .row { display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; }
+  .row button { margin-top:10px; padding:22px 6px; font-size:1.1rem; }
+  button:focus-visible, input:focus-visible { outline:4px solid #fff; outline-offset:3px; }
+  button:disabled { opacity:.5; cursor:wait; }
+  #status { color:var(--accent); font-weight:600; min-height:1.5em; }
+  #result { white-space:pre-wrap; font-size:1.25rem; min-height:3em; }
+  small { color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>AI Eyes</h1>
+  <p class="sub">Awaaz se chalne wala madadgar, nabeena logon ke liye.</p>
+
+  <div class="box">
+    <label for="key">Gemini API key</label>
+    <input id="key" type="password" placeholder="Apni key yahan paste karein" autocomplete="off">
+    <label for="model">Model name</label>
+    <input id="model" value="gemini-2.5-flash">
+    <small>Key sirf aapke browser mein rehti hai. GitHub par save nahi hoti.</small>
+  </div>
+
+  <button id="start" class="main-btn">Camera aur awaaz shuru karein</button>
+
+  <div class="box" style="margin-top:16px">
+    <video id="video" autoplay playsinline muted aria-label="Camera view"></video>
+    <div class="row">
+      <button class="alt-btn" data-mode="read">Parho<br><small>Document</small></button>
+      <button class="alt-btn" data-mode="money">Paise<br><small>Note</small></button>
+      <button class="alt-btn" data-mode="describe">Batao<br><small>Manzar</small></button>
+    </div>
+    <button id="mic" class="main-btn">Bol kar hukum dein</button>
+  </div>
+
+  <div class="box">
+    <div id="status" role="status" aria-live="polite">Pehle "Camera aur awaaz shuru karein" dabayein.</div>
+    <div id="result" aria-live="polite"></div>
+    <button id="again" class="alt-btn">Dobara sunao</button>
+  </div>
+</main>
+<canvas id="canvas" hidden></canvas>
+
+<script>
+const $ = id => document.getElementById(id);
+const video = $("video"), canvas = $("canvas");
+const NO_MD = " Sirf Roman Urdu (Urdu English letters mein) mein jawab do. Koi star, hash ya list symbol use mat karo, sirf saaf jumle.";
+const prompts = {
+  read: "Ye ek document ki tasveer hai. Isay asaan Roman Urdu mein parh kar sunao. Raqam, tareekh aur akhri tareekh zaroor batao. Agar tasveer dhundli ho to kaho ke dobara khinchein." + NO_MD,
+  money: "Ye Pakistani rupay ka kaun sa note hai? Sirf raqam batao, jaise 'Ye hazaar rupay ka note hai'. Agar pakka na ho to saaf kaho." + NO_MD,
+  describe: "Is manzar ko ek nabeena shakhs ke liye 2 se 3 mukhtasir jumlon mein bayan karo. Cheezein kahan hain (saamne, left, right) ye batao. Rukawat ya khatra ho to pehle batao." + NO_MD
+};
+
+// restore saved key/model (storage can fail, so guard it)
+try { $("key").value = localStorage.getItem("gk") || ""; $("model").value = localStorage.getItem("gm") || $("model").value; } catch(e) {}
+
+function say(text) {
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "en-US"; u.rate = 0.9;
+  speechSynthesis.speak(u);
+}
+function setStatus(t, speak) { $("status").textContent = t; if (speak) say(t); }
+
+let streaming = false;
+$("start").onclick = async () => {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+    video.srcObject = stream; streaming = true;
+    setStatus("Camera chal gaya. Parho, Paise ya Batao dabayein.", true);
+  } catch (e) {
+    setStatus("Camera nahi khula. Browser mein camera ki ijazat dein (HTTPS zaroori hai).");
+  }
+};
+
+function capture() {
+  const max = 1024, scale = Math.min(1, max / video.videoWidth);
+  canvas.width = video.videoWidth * scale; canvas.height = video.videoHeight * scale;
+  canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/jpeg", 0.8).split(",")[1];
+}
+
+async function run(mode) {
+  const key = $("key").value.trim(), model = $("model").value.trim();
+  if (!key) return setStatus("Pehle Gemini API key daalein.", true);
+  if (!streaming) return setStatus("Pehle camera shuru karein.", true);
+  try { localStorage.setItem("gk", key); localStorage.setItem("gm", model); } catch(e) {}
+  const btns = document.querySelectorAll("button"); btns.forEach(b => b.disabled = true);
+  setStatus("Soch raha hoon, thora intezar karein...", true);
+  try {
+    const data = capture();
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({ contents: [{ parts: [{ text: prompts[mode] }, { inline_data: { mime_type: "image/jpeg", data } }] }] })
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error?.message || "API error");
+    const text = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join(" ").trim();
+    if (!text) throw new Error("Koi jawab nahi aaya");
+    $("result").textContent = text;
+    setStatus("Tayyar.");
+    say(text);
+  } catch (e) {
+    $("result").textContent = "";
+    setStatus("Masla aaya: " + e.message, false);
+    say("Masla aaya. Dobara koshish karein.");
+  } finally { btns.forEach(b => b.disabled = false); }
+}
+
+document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => run(b.dataset.mode));
+$("again").onclick = () => { const t = $("result").textContent; if (t) say(t); };
+
+// voice commands (Chrome)
+$("mic").onclick = () => {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return setStatus("Is browser mein awaaz ke hukum nahi chalte. Chrome use karein.");
+  const rec = new SR(); rec.lang = "en-US";
+  rec.onstart = () => setStatus("Sun raha hoon... Parho, Paise ya Batao bolein.");
+  rec.onerror = () => setStatus("Awaaz samajh nahi aayi. Dobara koshish karein.", true);
+  rec.onresult = e => {
+    const w = e.results[0][0].transcript.toLowerCase();
+    if (/read|parho|padho|document|bill/.test(w)) run("read");
+    else if (/money|paise|paisa|note|rupay|rupee/.test(w)) run("money");
+    else run("describe");
+  };
+  rec.start();
+};
+</script>
+</body>
+</html>
